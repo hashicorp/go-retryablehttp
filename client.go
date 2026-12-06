@@ -379,12 +379,15 @@ type ResponseLogHook func(Logger, *http.Response)
 
 // CheckRetry specifies a policy for handling retries. It is called
 // following each request with the response and error values returned by
-// the http.Client. If CheckRetry returns false, the Client stops retrying
-// and returns the response to the caller. If CheckRetry returns an error,
-// that error value is returned in lieu of the error from the request. The
-// Client will close any response body when retrying, but if the retry is
-// aborted it is up to the CheckRetry callback to properly close any
-// response body before returning.
+// the http.Client. If CheckRetry returns false, the Client stops retrying;
+// if there was no error performing the request, the response is returned to
+// the caller as-is, body unclosed, for them to read. If CheckRetry returns
+// an error, that error value is returned in lieu of the error from the
+// request, and the Client closes the response body itself before returning,
+// since the caller never receives that response. CheckRetry does not need
+// to close the response body in any case: the Client always closes it when
+// retrying (to reuse the connection) and when discarding a response the
+// caller won't see.
 type CheckRetry func(ctx context.Context, resp *http.Response, err error) (bool, error)
 
 // Backoff specifies a policy for how long to wait between retries.
