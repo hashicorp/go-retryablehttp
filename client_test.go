@@ -1403,3 +1403,24 @@ func TestClient_RedirectWithBody(t *testing.T) {
 		t.Fatalf("Expected the client to be redirected 2 times, got: %d", atomic.LoadInt32(&redirects))
 	}
 }
+
+func TestParseRetryAfterHeaderHTTPDateFormats(t *testing.T) {
+	origTimeNow := timeNow
+	defer func() { timeNow = origTimeNow }()
+	// Wed, 21 Oct 2015 07:28:00 GMT
+	timeNow = func() time.Time { return time.Date(2015, 10, 21, 7, 27, 0, 0, time.UTC) }
+
+	for _, header := range []string{
+		"Wed, 21 Oct 2015 07:28:00 GMT",     // IMF-fixdate
+		"Wednesday, 21-Oct-15 07:28:00 GMT", // RFC 850
+		"Wed Oct 21 07:28:00 2015",          // ANSI C asctime
+	} {
+		sleep, ok := parseRetryAfterHeader([]string{header})
+		if !ok {
+			t.Fatalf("expected %q to parse", header)
+		}
+		if sleep != time.Minute {
+			t.Fatalf("expected 1m for %q, got %s", header, sleep)
+		}
+	}
+}
