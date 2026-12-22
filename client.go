@@ -589,7 +589,9 @@ func parseRetryAfterHeader(headers []string) (time.Duration, bool) {
 	}
 
 	// Retry-After: Fri, 31 Dec 1999 23:59:59 GMT
-	retryTime, err := time.Parse(time.RFC1123, header)
+	// http.ParseTime accepts all three HTTP-date formats recipients are
+	// required to parse (IMF-fixdate, RFC 850 and ANSI C asctime).
+	retryTime, err := http.ParseTime(header)
 	if err != nil {
 		return 0, false
 	}
