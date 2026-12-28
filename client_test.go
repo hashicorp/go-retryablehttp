@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1141,6 +1142,30 @@ func TestClient_PostForm(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 	resp.Body.Close()
+}
+
+func TestLinearJitterBackoff(t *testing.T) {
+	// With min and max the same there is no jitter: the wait grows linearly
+	// with the attempt number, which starts at zero.
+	if got, want := LinearJitterBackoff(time.Second, time.Second, 2, nil), 3*time.Second; got != want {
+		t.Errorf("LinearJitterBackoff(1s, 1s, 2) = %v, want %v", got, want)
+	}
+}
+
+func TestLinearJitterBackoff_Overflow(t *testing.T) {
+	// min multiplied by the attempt number no longer fits in an int64
+	// nanosecond duration, so it saturates instead of wrapping negative.
+	if got, want := LinearJitterBackoff(24*time.Hour, 24*time.Hour, 106751, nil), time.Duration(math.MaxInt64); got != want {
+		t.Errorf("LinearJitterBackoff(24h, 24h, 106751) = %v, want %v", got, want)
+	}
+
+	// The same with jitter: whatever factor is picked, the result must never
+	// come back negative.
+	for i := 0; i < 100; i++ {
+		if got := LinearJitterBackoff(24*time.Hour, 25*time.Hour, 106000, nil); got < 0 {
+			t.Fatalf("LinearJitterBackoff(24h, 25h, 106000) = %v, want a non-negative duration", got)
+		}
+	}
 }
 
 func TestBackoff_RateLimitLinearJitterBackoff(t *testing.T) {
