@@ -623,7 +623,7 @@ func LinearJitterBackoff(min, max time.Duration, attemptNum int, resp *http.Resp
 	if max <= min {
 		// Unclear what to do here, or they are the same, so return min *
 		// attemptNum
-		return min * time.Duration(attemptNum)
+		return multiplyDuration(min, int64(attemptNum))
 	}
 
 	// Seed rand; doing this every time is fine
@@ -635,7 +635,18 @@ func LinearJitterBackoff(min, max time.Duration, attemptNum int, resp *http.Resp
 	// difference between min and max, and add to min.
 	jitter := source.Float64() * float64(max-min)
 	jitterMin := int64(jitter) + int64(min)
-	return time.Duration(jitterMin * int64(attemptNum))
+	return multiplyDuration(time.Duration(jitterMin), int64(attemptNum))
+}
+
+// multiplyDuration multiplies a non-negative duration by a non-negative count
+// and returns the largest representable duration if the product does not fit in
+// an int64 nanosecond duration. Without the check the product wraps around and
+// comes back as a negative duration, which a caller reads as no wait at all.
+func multiplyDuration(d time.Duration, n int64) time.Duration {
+	if d > 0 && n > 0 && n > math.MaxInt64/int64(d) {
+		return math.MaxInt64
+	}
+	return d * time.Duration(n)
 }
 
 // RateLimitLinearJitterBackoff wraps the retryablehttp.LinearJitterBackoff.
