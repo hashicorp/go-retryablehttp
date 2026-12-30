@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -19,6 +20,124 @@ import (
 func TestRoundTripper_implements(t *testing.T) {
 	// Compile-time proof of interface satisfaction.
 	var _ http.RoundTripper = &RoundTripper{}
+}
+
+type roundTripBody struct {
+	io.Reader
+	readErr error
+	closes  int
+}
+
+func (b *roundTripBody) Read(p []byte) (int, error) {
+	if b.closes != 0 {
+		return 0, errors.New("read after close")
+	}
+	if b.readErr != nil {
+		return 0, b.readErr
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *roundTripBody) Close() error {
+	b.closes++
+	return nil
+}
+
+func TestRoundTripper_ClosesRequestBody(t *testing.T) {
+	for _, seekable := range []bool{false, true} {
+		name := "reader"
+		if seekable {
+			name = "readseeker"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				statuses []int
+				cancel   bool
+				readErr  bool
+			}{
+				{name: "success", statuses: []int{200}},
+				{name: "retry", statuses: []int{500, 200}},
+				{name: "exhausted", statuses: []int{500, 500}},
+				{name: "canceled", cancel: true},
+				{name: "read_error", readErr: true},
+			} {
+				if seekable && tc.readErr {
+					continue // ReadSeekers are not read during FromRequest.
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					var attempts int32
+					ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						i := int(atomic.AddInt32(&attempts, 1)) - 1
+						data, err := io.ReadAll(r.Body)
+						if err != nil || string(data) != "payload" {
+							t.Errorf("request body = %q, %v; want payload, nil", data, err)
+						}
+						if i >= len(tc.statuses) {
+							t.Errorf("unexpected request %d", i+1)
+							w.WriteHeader(500)
+							return
+						}
+						w.WriteHeader(tc.statuses[i])
+					}))
+					defer ts.Close()
+
+					reader := strings.NewReader("payload")
+					tracked := &roundTripBody{Reader: reader}
+					if tc.readErr {
+						tracked.readErr = errors.New("body read failed")
+					}
+					var body io.ReadCloser = tracked
+					if seekable {
+						body = struct {
+							io.ReadCloser
+							io.Seeker
+						}{tracked, reader}
+					}
+
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					if tc.cancel {
+						cancel()
+					}
+					req, err := http.NewRequestWithContext(ctx, "POST", ts.URL, body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					client := NewClient()
+					client.Logger = nil
+					client.RetryMax = 1
+					client.RetryWaitMin = 0
+					client.RetryWaitMax = 0
+					client.RequestLogHook = func(_ Logger, _ *http.Request, _ int) {
+						if tracked.closes != 0 {
+							t.Error("original body closed before attempts finished")
+						}
+					}
+					resp, err := client.StandardClient().Do(req)
+					if resp != nil {
+						resp.Body.Close()
+					}
+					wantErr := tc.cancel || tc.readErr || tc.name == "exhausted"
+					if (err != nil) != wantErr {
+						t.Errorf("error = %v, want error: %v", err, wantErr)
+					}
+					if tc.readErr && !errors.Is(err, tracked.readErr) {
+						t.Errorf("error = %v, want %v", err, tracked.readErr)
+					}
+					if tc.cancel && !errors.Is(err, context.Canceled) {
+						t.Errorf("error = %v, want context.Canceled", err)
+					}
+					if tracked.closes != 1 {
+						t.Errorf("body closed %d times, want 1", tracked.closes)
+					}
+					if got := int(atomic.LoadInt32(&attempts)); got != len(tc.statuses) {
+						t.Errorf("requests = %d, want %d", got, len(tc.statuses))
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestRoundTripper_init(t *testing.T) {
