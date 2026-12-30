@@ -37,6 +37,11 @@ func (rt *RoundTripper) init() {
 func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	rt.once.Do(rt.init)
 
+	// Close the original body after retries, including when FromRequest fails.
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+
 	// Convert the request to be retryable.
 	retryableReq, err := FromRequest(req)
 	if err != nil {
